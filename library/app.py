@@ -9,14 +9,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal,
-                            QRect, QRectF, QPointF)
+                            QRect, QRectF, QPointF, QEvent)
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence,
                            QPainter, QPainterPath, QPalette, QPen, QPixmap, QTextOption)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
                                QListWidget, QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QTreeView, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget, QCheckBox)
+                               QTreeWidgetItem, QVBoxLayout, QWidget, QCheckBox, QMenu)
 
 from . import config, index
 from .covers import RENDERABLE, CoverWorker, cover_file
@@ -58,6 +58,85 @@ def serif(size, weight=QFont.Medium):
     f.setPointSizeF(size)
     f.setWeight(weight)
     return f
+
+
+def tilde(path):
+    """A path as people read it: ~/Documents/... instead of the full home folder."""
+    p, home = Path(path).as_posix(), Path.home().as_posix()
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+def plain_snip(snip):
+    """A search snippet without Markdown marks or the match markers, on one line."""
+    s = re.sub(r"(^|\s)[#>*_`]+", r"\1", snip or "").replace("\x01", "").replace("\x02", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+UI_FONTS = ["Segoe UI Variable Text", "Segoe UI", "Inter", "Noto Sans", "Cantarell", "Helvetica Neue", "Arial"]
+WIDE = 1200          # below this the Details panel folds away (the toolbar button brings it back)
+
+
+def tokens(dark):
+    """The colours: warm paper and ink, hairlines, one blue for what you act on (Notion/Apple-style restraint)."""
+    if dark:
+        return dict(canvas="#191919", side="#202020", raised="#262626", hover="#2c2c2c", line="#2f2f2f", field="#5a5a58",
+                    ink="#ebebea", ink2="#c9c8c4", muted="#9b9a97", accent="#4ea1f3", on_accent="#0b1724", select="#2f2f2f")
+    return dict(canvas="#ffffff", side="#f7f6f3", raised="#ffffff", hover="#efeeeb", line="#e5e3df", field="#a8a5a0",
+                ink="#1f1e1b", ink2="#37352f", muted="#6b6a64", accent="#0b6bcb", on_accent="#ffffff", select="#e9e7e2")
+
+
+def stylesheet(t):
+    return f"""
+    QMainWindow, QWidget#Centre, QStackedWidget, QListView, QTreeView#Table {{ background: {t['canvas']}; color: {t['ink']}; }}
+    QWidget#Sidebar {{ background: {t['side']}; border-right: 1px solid {t['line']}; }}
+    QTreeWidget#Side {{ background: transparent; border: 0; outline: 0; color: {t['ink2']}; }}
+    QTreeWidget#Side {{ show-decoration-selected: 1; }}
+    QTreeWidget#Side::item {{ padding: 4px 4px; border: 0; }}
+    QTreeWidget#Side::item:hover {{ background: {t['hover']}; }}
+    QTreeWidget#Side::item:selected {{ background: {t['select']}; color: {t['ink']}; }}
+    QWidget#Details {{ background: {t['canvas']}; border-left: 1px solid {t['line']}; }}
+    QWidget#Toolbar {{ background: {t['canvas']}; }}
+    QLabel#Heading {{ color: {t['ink']}; }}
+    QLabel#Sub, QLabel#Muted {{ color: {t['muted']}; }}
+    QLineEdit, QComboBox {{ background: {t['raised']}; color: {t['ink']}; border: 1px solid {t['field']}; border-radius: 6px;
+        padding: 4px 8px; min-height: 22px; selection-background-color: {t['accent']}; selection-color: {t['on_accent']}; }}
+    QLineEdit:focus, QComboBox:focus {{ border: 2px solid {t['accent']}; padding: 3px 7px; }}
+    QComboBox::drop-down {{ border: 0; width: 18px; }}
+    QComboBox QAbstractItemView {{ background: {t['raised']}; color: {t['ink']}; border: 1px solid {t['line']};
+        selection-background-color: {t['select']}; selection-color: {t['ink']}; }}
+    QPushButton, QToolButton {{ background: {t['raised']}; color: {t['ink2']}; border: 1px solid {t['line']}; border-radius: 6px;
+        padding: 5px 12px; min-height: 18px; }}
+    QPushButton:hover, QToolButton:hover {{ background: {t['hover']}; }}
+    QPushButton:focus, QToolButton:focus {{ border: 2px solid {t['accent']}; padding: 4px 11px; }}
+    QPushButton#Primary {{ background: {t['accent']}; color: {t['on_accent']}; border: 1px solid {t['accent']}; font-weight: 600; }}
+    QPushButton#Primary:hover {{ background: {t['accent']}; border-color: {t['ink2']}; }}
+    QPushButton#Quiet {{ background: transparent; border: 0; color: {t['muted']}; padding: 5px 8px; text-align: left; }}
+    QPushButton#Quiet:hover {{ color: {t['ink']}; background: {t['hover']}; }}
+    QToolButton#Seg {{ border-radius: 0; padding: 5px 10px; margin: 0; }}
+    QToolButton#SegFirst {{ border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 5px 10px; }}
+    QToolButton#SegLast {{ border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 5px 10px; }}
+    QToolButton#SegFirst:checked, QToolButton#SegLast:checked, QToolButton#Toggle:checked {{ background: {t['select']}; color: {t['ink']}; font-weight: 600; }}
+    QToolButton::menu-indicator {{ image: none; width: 0; }}
+    QSlider::groove:horizontal {{ height: 4px; background: {t['line']}; border-radius: 2px; }}
+    QSlider::sub-page:horizontal {{ background: {t['muted']}; border-radius: 2px; }}
+    QSlider::handle:horizontal {{ background: {t['raised']}; border: 1px solid {t['field']}; width: 14px; margin: -6px 0; border-radius: 7px; }}
+    QHeaderView::section {{ background: {t['canvas']}; color: {t['muted']}; border: 0; border-bottom: 1px solid {t['line']};
+        padding: 6px 8px; font-weight: 600; }}
+    QTreeView#Table {{ border: 0; alternate-background-color: {t['side']}; selection-background-color: {t['select']}; selection-color: {t['ink']}; }}
+    QTreeView#Table::item {{ padding: 4px 8px; border: 0; }}
+    QStatusBar {{ background: {t['side']}; color: {t['muted']}; border-top: 1px solid {t['line']}; }}
+    QStatusBar QLabel {{ color: {t['muted']}; padding: 0 8px; }}
+    QSplitter::handle {{ background: {t['line']}; }}
+    QMenu {{ background: {t['raised']}; color: {t['ink']}; border: 1px solid {t['line']}; padding: 4px; }}
+    QMenu::item {{ padding: 6px 24px 6px 12px; border-radius: 4px; }}
+    QMenu::item:selected {{ background: {t['select']}; }}
+    QMenu::separator {{ height: 1px; background: {t['line']}; margin: 4px 8px; }}
+    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
+    QScrollBar::handle:vertical {{ background: {t['line']}; border-radius: 4px; min-height: 32px; margin: 2px; }}
+    QScrollBar::handle:vertical:hover {{ background: {t['field']}; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    """
 
 
 # ---------- background indexing ----------
@@ -112,7 +191,7 @@ class DocModel(QAbstractTableModel):
             c = ix.column()
             return [r["title"], r["kind"], Path(r["folder"]).as_posix() if r["folder"] else Path(r["source"]).name, human_date(r["mtime"]), human_size(r["size"])][c]
         if role == Qt.ToolTipRole:
-            return r["path"]
+            return tilde(r["path"])
         if role == Qt.TextAlignmentRole and ix.column() == 4:
             return int(Qt.AlignRight | Qt.AlignVCenter)
 
@@ -127,14 +206,19 @@ class CoverDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.view, self.covers = view, covers
         self.cover_w = 150
+        self.snippets = False       # while searching, each cover also shows the passage that matched
         self.cache = {}
 
     @property
     def cover_h(self):
         return int(self.cover_w * 4 / 3)
 
+    @property
+    def extra(self):
+        return 36 if self.snippets else 0
+
     def sizeHint(self, option, ix):
-        return QSize(self.cover_w + 28, self.cover_h + 78)
+        return QSize(self.cover_w + 28, self.cover_h + 78 + self.extra)
 
     def pixmap(self, r):
         if r["ext"] not in RENDERABLE:
@@ -200,6 +284,12 @@ class CoverDelegate(QStyledItemDelegate):
         lines = fm.lineSpacing() * min(2, len(title.split("\n")))
         p.drawText(QRect(text_rect.x(), text_rect.y() + lines + 3, text_rect.width(), 18), Qt.AlignHCenter,
                    QFontMetrics(f2).elidedText(meta, Qt.ElideRight, text_rect.width()))
+        if self.snippets and r.get("snip"):
+            fm2 = QFontMetrics(f2)
+            y = text_rect.y() + lines + 3 + fm2.lineSpacing() + 4
+            c.setAlphaF(0.75); p.setPen(c)
+            p.drawText(QRect(text_rect.x(), y, text_rect.width(), fm2.lineSpacing() * 2 + 2), Qt.AlignHCenter | Qt.TextWordWrap,
+                       elide_lines("…" + plain_snip(r["snip"]).strip(" .…") + "…", fm2, text_rect.width(), 2))
         p.restore()
 
 
@@ -318,6 +408,7 @@ class Details(QFrame):
 
     def __init__(self, cfg):
         super().__init__()
+        self.setObjectName("Details")
         self.cfg = cfg
         self.r = None
         self.setMinimumWidth(300); self.setMaximumWidth(380)
@@ -328,29 +419,31 @@ class Details(QFrame):
         self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.title)
         v.addSpacing(6)
-        self.kind = QLabel(); v.addWidget(self.kind)
+        self.kind = QLabel(); self.kind.setObjectName("Muted"); v.addWidget(self.kind)
         v.addSpacing(16)
         self.snip = QLabel(); self.snip.setWordWrap(True); self.snip.setTextFormat(Qt.RichText)
         self.snip.setStyleSheet("padding: 10px 12px; border-radius: 6px; background: palette(alternate-base);")
+        self.snip.setToolTip("Where your search matched")
         v.addWidget(self.snip)
         v.addSpacing(12)
         self.facts = QLabel(); self.facts.setWordWrap(True); self.facts.setTextFormat(Qt.RichText)
         self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.facts)
         v.addSpacing(18)
-        self.open_btn = QPushButton("Open"); self.open_btn.setDefault(True); self.open_btn.setMinimumHeight(34)
+        self.open_btn = QPushButton("Open"); self.open_btn.setObjectName("Primary"); self.open_btn.setMinimumHeight(34)
+        self.open_btn.setToolTip("Open it (Enter, or double-click the cover)")
         self.open_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "open"))
         v.addWidget(self.open_btn)
         row = QHBoxLayout(); row.setSpacing(6)
         self.alt_btn = QPushButton(); self.alt_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "default"))
-        self.show_btn = QPushButton("Show in folder"); self.show_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "folder"))
-        self.copy_btn = QPushButton("Copy path"); self.copy_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "copy"))
+        self.show_btn = QPushButton("Show in folder"); self.show_btn.setToolTip("Show it in the file manager"); self.show_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "folder"))
+        self.copy_btn = QPushButton("Copy path"); self.copy_btn.setToolTip("Copy the full path (Ctrl+Shift+C)"); self.copy_btn.clicked.connect(lambda: self.open_requested.emit(self.r, "copy"))
         for b in (self.alt_btn, self.show_btn, self.copy_btn):
             row.addWidget(b)
         v.addSpacing(6); v.addLayout(row)
-        self.empty = QLabel("Pick something to see it here.\n\nDouble-click or press Enter to open it.")
+        self.empty = QLabel("Select a document to see its details.\n\nDouble-click or press Enter to open it.")
         self.empty.setAlignment(Qt.AlignCenter); self.empty.setWordWrap(True); self.empty.setMinimumHeight(380)
-        self.empty.setStyleSheet("color: palette(placeholder-text);")
+        self.empty.setObjectName("Muted")
         v.addWidget(self.empty)
         v.addStretch(1)
         self.show_row(None, None)
@@ -377,16 +470,14 @@ class Details(QFrame):
             s = (re.sub(r"(^|\s)[#>*_`]+", r"\1", r["snip"]).replace("&", "&amp;").replace("<", "&lt;").replace("\x01", "<b>").replace("\x02", "</b>")
                  .replace("\n", " "))
             self.snip.setText(f"<span style='font-size:small'>…{s}…</span>")
-        folder = Path(r["path"]).parent.as_posix()
-        home = Path.home().as_posix()
-        if folder.startswith(home):
-            folder = "~" + folder[len(home):]
+        folder = tilde(Path(r["path"]).parent)
+        muted = tokens(is_dark(self))["muted"]
         rows = [("Where", folder.replace("&", "&amp;")), ("File", r["name"].replace("&", "&amp;")),
                 ("Changed", human_date(r["mtime"])), ("Added", human_date(r["added"]))]
         if r["vault"]:
             rows.insert(0, ("Vault", r["vault"]))
         self.facts.setText("<table cellspacing=0 cellpadding=3>" + "".join(
-            f"<tr><td style='opacity:.6; padding-right:12px'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>")
+            f"<tr><td style='color:{muted}; padding-right:12px'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>")
         how = open_how(r, self.cfg)
         app = config.pdf_app(self.cfg)
         self.open_btn.setText(f"Open in {app[0]}" if how == "pdf_app" else "Open in Obsidian" if how == "obsidian" else "Open")
@@ -414,8 +505,8 @@ class FoldersDialog(QDialog):
         self.lists = {}
         for key, title, hint in (("sources", "Folders to show", "Everything in these folders and their subfolders."),
                                  ("books", "Book folders", "PDFs in these folders count as books. Ebooks always do.")):
-            h = QLabel(f"<b>{title}</b><br><span style='color:gray'>{hint}</span>"); v.addWidget(h)
-            lw = QListWidget(); lw.addItems(cfg[key]); lw.setMaximumHeight(130); v.addWidget(lw)
+            h = QLabel(f"<b>{title}</b><br><span style='color:{tokens(is_dark(parent))['muted']}'>{hint}</span>"); v.addWidget(h)
+            lw = QListWidget(); lw.addItems([tilde(os.path.expanduser(x)) for x in cfg[key]]); lw.setMaximumHeight(130); v.addWidget(lw)
             row = QHBoxLayout()
             add = QPushButton("Add folder…"); rem = QPushButton("Remove")
             add.clicked.connect(lambda _=False, lw=lw: self.add(lw)); rem.clicked.connect(lambda _=False, lw=lw: [lw.takeItem(lw.row(i)) for i in lw.selectedItems()])
@@ -433,8 +524,7 @@ class FoldersDialog(QDialog):
     def add(self, lw):
         d = QFileDialog.getExistingDirectory(self, "Add a folder", str(Path.home()))
         if d:
-            home = str(Path.home())
-            lw.addItem("~" + d[len(home):] if d.startswith(home) else d)
+            lw.addItem(tilde(d))
 
     def apply(self, cfg):
         for k, lw in self.lists.items():
@@ -461,38 +551,67 @@ class Window(QMainWindow):
         self.worker.failed.connect(self.failed_paths.add)
         self.worker.start()
 
+        # one look everywhere: warm paper, hairlines, a single blue (follows the system's light or dark mode)
+        f = QApplication.font(); f.setFamilies(UI_FONTS + f.families()); QApplication.setFont(f)
+        self.tokens = t = tokens(is_dark(self))
+        pal = self.palette()
+        for role, key in ((QPalette.Window, "canvas"), (QPalette.Base, "canvas"), (QPalette.AlternateBase, "side"),
+                          (QPalette.Text, "ink"), (QPalette.WindowText, "ink"), (QPalette.ButtonText, "ink2"),
+                          (QPalette.Highlight, "accent"), (QPalette.HighlightedText, "on_accent"), (QPalette.PlaceholderText, "muted")):
+            pal.setColor(role, QColor(t[key]))
+        self.setPalette(pal)
+        self.setStyleSheet(stylesheet(t))
+
         # sidebar
-        self.side = QTreeWidget(); self.side.setHeaderHidden(True); self.side.setColumnCount(2)
+        self.side = QTreeWidget(); self.side.setObjectName("Side"); self.side.setHeaderHidden(True); self.side.setColumnCount(2)
         self.side.setRootIsDecorated(True); self.side.setIndentation(14); self.side.setFrameShape(QFrame.NoFrame)
         self.side.header().setStretchLastSection(False)
         self.side.header().setSectionResizeMode(0, QHeaderView.Stretch); self.side.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.side.itemSelectionChanged.connect(self.side_changed)
-        self.side.setMinimumWidth(220)
-        side_box = QWidget(); sv = QVBoxLayout(side_box); sv.setContentsMargins(10, 14, 4, 10)
-        name = QLabel("Library"); name.setFont(serif(17, QFont.DemiBold)); name.setContentsMargins(8, 0, 0, 8)
+        self.side.setMinimumWidth(180); self.side.setAttribute(Qt.WA_MacShowFocusRect, False)
+        self.side.setFocusPolicy(Qt.TabFocus)      # keyboard users still reach it; mouse clicks don't draw a focus box
+        side_box = QWidget(); side_box.setObjectName("Sidebar"); side_box.setAttribute(Qt.WA_StyledBackground, True)
+        sv = QVBoxLayout(side_box); sv.setContentsMargins(10, 16, 10, 10); sv.setSpacing(8)
+        name = QLabel("Library"); name.setFont(serif(16, QFont.DemiBold)); name.setContentsMargins(8, 0, 0, 4)
         sv.addWidget(name); sv.addWidget(self.side, 1)
-        fb = QPushButton("Folders…"); fb.setFlat(True); fb.clicked.connect(self.edit_folders)
+        fb = QPushButton("Folders…"); fb.setObjectName("Quiet"); fb.clicked.connect(self.edit_folders)
+        fb.setToolTip("Choose which folders are on the shelves")
         sv.addWidget(fb, 0, Qt.AlignLeft)
 
-        # top bar
-        self.search = QLineEdit(); self.search.setPlaceholderText("Search titles and what's inside")
-        self.search.setClearButtonEnabled(True); self.search.setMinimumWidth(220); self.search.setMinimumHeight(32)
+        # toolbar: search, then how to show what's found
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search titles and contents")
+        self.search.setToolTip("Search everything on this shelf (Ctrl+F). Esc clears it.")
+        self.search.setClearButtonEnabled(True); self.search.setMinimumWidth(140); self.search.setMinimumHeight(30)
         self.search_timer = QTimer(self, singleShot=True, interval=220); self.search_timer.timeout.connect(self.refresh)
         self.search.textChanged.connect(lambda: self.search_timer.start())
-        self.sort = QComboBox()
-        for k, t in SORT_NAMES:
-            self.sort.addItem(t, k)
+        self.sort = QComboBox(); self.sort.setToolTip("Sort order")
+        for k, lab in SORT_NAMES:
+            self.sort.addItem(lab, k)
         self.sort.currentIndexChanged.connect(self.refresh)
-        self.grid_btn = QToolButton(text="Covers", checkable=True, checked=True); self.list_btn = QToolButton(text="List", checkable=True)
+        self.grid_btn = QToolButton(text="Covers", checkable=True, checked=True); self.grid_btn.setObjectName("SegFirst")
+        self.list_btn = QToolButton(text="List", checkable=True); self.list_btn.setObjectName("SegLast")
+        self.grid_btn.setToolTip("Show covers (Ctrl+1)"); self.list_btn.setToolTip("Show a list (Ctrl+2)")
         g = QButtonGroup(self); g.addButton(self.grid_btn); g.addButton(self.list_btn)
-        self.grid_btn.toggled.connect(lambda on: self.stack.setCurrentIndex(0 if on else 1))
-        self.size = QSlider(Qt.Horizontal); self.size.setRange(100, 240); self.size.setValue(150); self.size.setFixedWidth(110)
-        self.size.setToolTip("Cover size"); self.size.valueChanged.connect(self.set_cover_size)
-        top = QHBoxLayout(); top.setContentsMargins(18, 14, 18, 10); top.setSpacing(10)
-        self.heading = QLabel(); self.heading.setFont(serif(15, QFont.DemiBold))
-        self.heading.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)     # never squeezed; the search box gives way
-        top.addWidget(self.heading); top.addStretch(1); top.addWidget(self.search, 2); top.addWidget(self.sort)
-        top.addWidget(self.grid_btn); top.addWidget(self.list_btn); top.addWidget(self.size)
+        self.grid_btn.toggled.connect(self.view_changed)
+        seg = QHBoxLayout(); seg.setSpacing(0); seg.addWidget(self.grid_btn); seg.addWidget(self.list_btn)
+        self.size = QSlider(Qt.Horizontal); self.size.setRange(100, 240); self.size.setValue(150); self.size.setFixedWidth(84)
+        self.size.setToolTip("Cover size"); self.size.setAccessibleName("Cover size"); self.size.valueChanged.connect(self.set_cover_size)
+        self.size_label = QLabel("Size"); self.size_label.setObjectName("Muted"); self.size_label.setBuddy(self.size)
+        self.details_btn = QToolButton(text="Details", checkable=True, checked=True); self.details_btn.setObjectName("Toggle")
+        self.details_btn.setToolTip("Show or hide the details panel (Ctrl+I)")
+        self.details_btn.toggled.connect(self.show_details)
+        more = QToolButton(text="⋯"); more.setToolTip("More"); more.setPopupMode(QToolButton.InstantPopup)
+        self.more_menu = QMenu(more); more.setMenu(self.more_menu)
+        bar = QWidget(); bar.setObjectName("Toolbar")
+        top = QHBoxLayout(bar); top.setContentsMargins(20, 14, 16, 0); top.setSpacing(8)
+        top.addWidget(self.search, 1); top.addWidget(self.sort); top.addSpacing(4); top.addLayout(seg); top.addSpacing(4)
+        top.addWidget(self.size_label); top.addWidget(self.size); top.addSpacing(4); top.addWidget(self.details_btn); top.addWidget(more)
+
+        # what you're looking at: the shelf, or the search and how it's ordered
+        self.heading = QLabel(); self.heading.setObjectName("Heading"); self.heading.setFont(serif(19, QFont.DemiBold))
+        self.sub = QLabel(); self.sub.setObjectName("Sub")
+        head = QVBoxLayout(); head.setContentsMargins(24, 18, 20, 10); head.setSpacing(2)
+        head.addWidget(self.heading); head.addWidget(self.sub)
 
         # grid and list share one model
         self.model = DocModel()
@@ -500,9 +619,9 @@ class Window(QMainWindow):
         self.grid.setMovement(QListView.Static); self.grid.setUniformItemSizes(True); self.grid.setSpacing(6)
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection); self.grid.setFrameShape(QFrame.NoFrame)
         self.grid.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel); self.grid.verticalScrollBar().setSingleStep(24)
-        self.grid.setModel(self.model)
+        self.grid.setModel(self.model); self.grid.setViewportMargins(10, 0, 0, 0)
         self.delegate = CoverDelegate(self.grid, self); self.grid.setItemDelegate(self.delegate)
-        self.table = QTreeView(); self.table.setRootIsDecorated(False); self.table.setUniformRowHeights(True)
+        self.table = QTreeView(); self.table.setObjectName("Table"); self.table.setRootIsDecorated(False); self.table.setUniformRowHeights(True)
         self.table.setModel(self.model); self.table.setFrameShape(QFrame.NoFrame); self.table.setAlternatingRowColors(True)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch); self.table.header().setStretchLastSection(False)
         for c, w in ((1, 110), (2, 220), (3, 110), (4, 80)):
@@ -512,23 +631,37 @@ class Window(QMainWindow):
             v.doubleClicked.connect(lambda ix: self.open(ix.data(Qt.UserRole), "open"))
             v.selectionModel().currentChanged.connect(self.current_changed)
         self.stack = QStackedWidget(); self.stack.addWidget(self.grid); self.stack.addWidget(self.table)
-        self.empty = QLabel(); self.empty.setAlignment(Qt.AlignCenter); self.empty.setStyleSheet("color: palette(placeholder-text); font-size: 15px;")
+        self.empty = QLabel(); self.empty.setAlignment(Qt.AlignCenter); self.empty.setObjectName("Muted")
         self.empty.setTextFormat(Qt.RichText); self.empty.linkActivated.connect(self.search_everywhere)
         self.stack.addWidget(self.empty)
 
-        centre = QWidget(); cv = QVBoxLayout(centre); cv.setContentsMargins(0, 0, 0, 0); cv.setSpacing(0)
-        cv.addLayout(top); cv.addWidget(self.stack, 1)
+        centre = QWidget(); centre.setObjectName("Centre"); cv = QVBoxLayout(centre); cv.setContentsMargins(0, 0, 0, 0); cv.setSpacing(0)
+        cv.addWidget(bar); cv.addLayout(head); cv.addWidget(self.stack, 1)
 
-        self.details = Details(self.cfg); self.details.open_requested.connect(self.open)
-        split = QSplitter(); split.addWidget(side_box); split.addWidget(centre); split.addWidget(self.details)
-        split.setStretchFactor(1, 1); split.setSizes([250, 900, 330]); split.setChildrenCollapsible(False)
+        self.details = Details(self.cfg); self.details.setAttribute(Qt.WA_StyledBackground, True); self.details.open_requested.connect(self.open)
+        split = QSplitter(); split.setHandleWidth(1); split.addWidget(side_box); split.addWidget(centre); split.addWidget(self.details)
+        split.setStretchFactor(1, 1); split.setSizes([240, 900, 370]); split.setChildrenCollapsible(False)
         self.setCentralWidget(split)
         self.status = QLabel(); self.statusBar().addWidget(self.status, 1); self.statusBar().setSizeGripEnabled(False)
+        self._wide = None
 
-        for seq, fn in ((QKeySequence.Find, lambda: (self.search.setFocus(), self.search.selectAll())),
-                        (QKeySequence("F5"), self.rescan), (QKeySequence("Return"), lambda: self.open(self.current(), "open")),
-                        (QKeySequence("Escape"), lambda: self.search.clear())):
-            a = QAction(self); a.setShortcut(seq); a.triggered.connect(fn); self.addAction(a)
+        # every shortcut lives in the ⋯ menu too, so it can be found
+        def action(text, seq, fn, menu=True):
+            a = QAction(text, self); a.setShortcut(QKeySequence(seq)); a.triggered.connect(fn); self.addAction(a)
+            if menu:
+                self.more_menu.addAction(a)
+            return a
+        action("Search", QKeySequence.Find, lambda: (self.search.setFocus(), self.search.selectAll()))
+        action("Show covers", "Ctrl+1", lambda: self.grid_btn.setChecked(True))
+        action("Show list", "Ctrl+2", lambda: self.list_btn.setChecked(True))
+        action("Show or hide details", "Ctrl+I", lambda: self.details_btn.toggle())
+        self.more_menu.addSeparator()
+        action("Open", "Return", lambda: self.open(self.current(), "open"))
+        action("Copy path", "Ctrl+Shift+C", lambda: self.open(self.current(), "copy"))
+        self.more_menu.addSeparator()
+        action("Rescan folders", "F5", self.rescan)
+        action("Folders…", "Ctrl+,", self.edit_folders)
+        action("Clear search", "Escape", lambda: self.search.clear(), menu=False)
 
         self.reload_timer = QTimer(self, interval=2500); self.reload_timer.timeout.connect(lambda: (self.fill_sidebar(), self.refresh(keep=True)))
         geo = self.settings.value("geometry")
@@ -548,10 +681,14 @@ class Window(QMainWindow):
         c, tree, vaults = index.counts(self.con)
         sel = self.side.currentItem().data(0, Qt.UserRole) if self.side.currentItem() else ("shelf", "all")
         self.side.blockSignals(True); self.side.clear()
-        def header(text):
-            it = QTreeWidgetItem([text]); it.setFlags(Qt.NoItemFlags)
-            f = it.font(0); f.setPointSizeF(f.pointSizeF() * 0.82); f.setWeight(QFont.DemiBold); f.setLetterSpacing(QFont.PercentageSpacing, 108)
-            it.setFont(0, f); self.side.addTopLevelItem(it); return it
+        def header(text, tip=""):
+            # a section title: full ink and semibold (enabled, so it isn't drawn in the disabled grey), never selectable
+            it = QTreeWidgetItem([text]); it.setFlags(Qt.ItemIsEnabled)
+            f = it.font(0); f.setPointSizeF(f.pointSizeF() * 0.9); f.setWeight(QFont.DemiBold)
+            it.setFont(0, f); it.setForeground(0, QColor(self.tokens["ink"])); it.setToolTip(0, tip)
+            if self.side.topLevelItemCount():
+                it.setSizeHint(0, QSize(0, 34))       # breathing room above each section after the first
+            self.side.addTopLevelItem(it); return it
         def row(parent, text, n, data, color=None):
             it = QTreeWidgetItem([text, f"{n:,}" if n else ""]); it.setData(0, Qt.UserRole, data)
             it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
@@ -563,16 +700,17 @@ class Window(QMainWindow):
             if data == sel:
                 self.side.setCurrentItem(it)
             return it
-        header("SHELVES")
+        header("Shelves")
         for k, t in SHELF_NAMES:
             if k in ("all", "recent") or c.get(k):
-                row(None, t, c.get(k, 0), ("shelf", k), KIND_COLORS.get(k if k != "Document" else "Document"))
-        if vaults:
-            header("NOTES")
-            for v in vaults:
-                row(None, v["vault"], v["n"], ("vault", v["vault"]), KIND_COLORS["Note"])
+                it = row(None, t, c.get(k, 0), ("shelf", k), KIND_COLORS.get(k if k != "Document" else "Document"))
+                if k == "Note":         # Obsidian vaults sit under Notes rather than in a second "Notes" section
+                    for v in vaults:
+                        sub = row(it, v["vault"], v["n"], ("vault", v["vault"])); sub.setToolTip(0, f"Obsidian vault: {v['vault']}")
+                    it.setExpanded(True)
+        many = len(tree) > 1
         for source, shelves in tree.items():
-            header(Path(source).name.upper())
+            header(f"Folders · {Path(source).name}" if many else "Folders", tilde(source))
             for shelf, (n, subs) in sorted(shelves.items(), key=lambda kv: kv[0].lower()):
                 it = row(None, shelf or "(loose files)", n, ("source", source, shelf, ""))
                 for sub, m in sorted(subs.items(), key=lambda kv: kv[0].lower()):
@@ -580,6 +718,7 @@ class Window(QMainWindow):
         self.side.blockSignals(False)
         if not self.side.currentItem():
             self.side.setCurrentItem(self.side.topLevelItem(1))
+        self.side.resizeColumnToContents(1)
 
     def side_changed(self):
         it = self.side.currentItem()
@@ -590,7 +729,7 @@ class Window(QMainWindow):
             self.shelf, self.place = d[1], None
         else:
             self.shelf, self.place = "all", tuple(d)
-        self.heading.setText(it.text(0))
+        self.here = it.text(0)
         self.refresh()
 
     # the documents
@@ -598,12 +737,22 @@ class Window(QMainWindow):
         cur = self.current()
         text = self.search.text()
         rows = index.query(self.con, self.shelf, self.place, text, self.sort.currentData())
+        searching = bool(text.strip())
+        if searching != self.delegate.snippets:
+            self.delegate.snippets = searching; self.set_cover_size(self.size.value())
         self.model.set_rows(rows)
-        self.sort.setEnabled(not text.strip())
+        self.sort.setVisible(not searching)        # results are ranked by relevance; the sub-heading says so
+        here = getattr(self, "here", "All documents")
+        n = len(rows)
+        if searching:
+            self.heading.setText(f"{f'{n:,}' if n else 'No'} {'result' if n == 1 else 'results'} for “{text.strip()}”")
+            self.sub.setText(f"In {here}  ·  Sorted by relevance")
+        else:
+            self.heading.setText(here)
+            self.sub.setText(f"{n:,} {'document' if n == 1 else 'documents'}  ·  Sorted by {self.sort.currentText().lower()}")
         if not rows:
-            here = self.heading.text()
             if text.strip() and (self.shelf != "all" or self.place):
-                self.empty.setText(f"Nothing matches “{text}” in {here}.<br><br><a href='all'>Search the whole library</a>")
+                self.empty.setText(f"Nothing matches “{text}” in {here}.<br><br><a href='all' style='color:{self.tokens['accent']}'>Search the whole library</a>")
             else:
                 self.empty.setText(f"Nothing matches “{text}”." if text.strip() else "Nothing on this shelf yet.")
             self.stack.setCurrentIndex(2)
@@ -650,8 +799,26 @@ class Window(QMainWindow):
 
     def set_cover_size(self, w):
         self.delegate.cover_w = w
-        self.grid.setGridSize(QSize(w + 30, int(w * 4 / 3) + 82))
+        self.grid.setGridSize(QSize(w + 30, int(w * 4 / 3) + 82 + self.delegate.extra))
         self.grid.doItemsLayout()
+
+    def view_changed(self, covers):
+        self.stack.setCurrentIndex(0 if covers else 1) if self.stack.currentIndex() != 2 else None
+        self.size.setVisible(covers); self.size_label.setVisible(covers)
+
+    def show_details(self, on):
+        self.details.setVisible(on)
+        if on:
+            cur = self.current()
+            self.details.show_row(cur, self.delegate.pixmap(cur) if cur else None)
+
+    def resizeEvent(self, e):
+        # fold the Details panel away on narrow windows; crossing back restores it (the toolbar button overrides)
+        wide = self.width() >= WIDE
+        if wide != self._wide:
+            self._wide = wide
+            self.details_btn.setChecked(wide)
+        super().resizeEvent(e)
 
     def update_status(self, extra=""):
         n = self.model.rowCount()
